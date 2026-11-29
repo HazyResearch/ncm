@@ -301,6 +301,8 @@ class MultiscaleResidualVectorQuantizer(VectorQuantizerBaseClass):
             emb.weight.data.normal_()
             emb.weight.requires_grad_(False)
         for i, vs in enumerate(self.vqvae_vocab_sizes):
+            # Counts start at 1.0 to match ema_w = codebook (as kmeans_init_level does); zeros make the first
+            # EMA update divide unused codes by ~epsilon and blow them up.
             self.register_buffer(f'ema_cluster_size_{i}', torch.ones(vs))
             self.register_buffer(f'ema_w_{i}', self.embeddings[i].weight.data.clone())
             self.register_buffer(f'codebook_hit_{i}', torch.zeros(vs, dtype=torch.long))
@@ -652,7 +654,8 @@ class MultiscaleResidualVectorQuantizer(VectorQuantizerBaseClass):
             else:
                 z_q_level = emb_at_level
             z_q_level = self._apply_quant_resi(z_q_level, level_idx)
-            z_hat.add_(z_q_level)
+            # Keep each saved prefix independent of later accumulation steps.
+            z_hat = z_hat + z_q_level
             z_hats.append(z_hat)
             if return_zlevels:
                 z_levels.append(
