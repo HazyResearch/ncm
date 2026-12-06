@@ -98,8 +98,8 @@ def generate_samples(runtime, config, inputs):
             records.append(record)
         initial = None
         if inputs is None and probabilities is not None:
-            initial = torch.multinomial(probabilities, size * initial_length, replacement=True).view(size, initial_length).cuda()
-        prefix = torch.tensor(prefixes, dtype=torch.long, device='cuda')
+            initial = torch.multinomial(probabilities, size * initial_length, replacement=True).view(size, initial_length).to(runtime.device)
+        prefix = torch.tensor(prefixes, dtype=torch.long, device=runtime.device)
         generated = runtime.generate_tokens(prefix, initial)
         if runtime.trajectory:
             tokens, latents = generated

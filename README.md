@@ -83,7 +83,7 @@ python generate.py --config configs/generation/sudoku-hard.yaml --trajectory
 
 Conditional examples show the prompt, generated answer and reference; Sudoku is rendered as a board. `--trajectory` shows each hierarchy prefix and is off by default. Override `--seed` or `--samples`, and add `--out samples.jsonl` to save the outputs. The default seeds select illustrative examples. LM1B displays the full packed sequence, including text after sentence separators.
 
-Inference uses BF16 by default; add `--precision fp32` to use FP32.
+Inference uses BF16 by default on CUDA; add `--precision fp32` to use FP32. When no CUDA GPU is available, `generate.py` and `evaluate.py` fall back to Apple Silicon (MPS) or CPU in FP32 (`NCM_DEVICE` overrides device selection).
 
 ## Evaluation
 

@@ -1,4 +1,24 @@
 import math
+import os
+
+import torch
+
+
+def default_device():
+    """Return NCM_DEVICE if set, else CUDA, else MPS, else CPU."""
+    override = os.environ.get("NCM_DEVICE")
+    if override:
+        return torch.device(override)
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+def wide_float(device):
+    """Return float32 on MPS (which lacks float64), else float64."""
+    return torch.float32 if torch.device(device).type == "mps" else torch.float64
 
 
 def count_params(model, exclude_params=[]):

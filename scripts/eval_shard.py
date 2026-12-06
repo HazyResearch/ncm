@@ -33,9 +33,10 @@ if a.benchmark_config:
     benchmark_cfg = OmegaConf.load(a.benchmark_config)
     torch.set_num_threads(int(benchmark_cfg.benchmark.cpu_threads))
     torch.set_num_interop_threads(1)
-    torch.backends.cuda.matmul.allow_tf32 = False
-    torch.backends.cudnn.allow_tf32 = True
-    torch.backends.cudnn.benchmark = False
+    if torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.backends.cudnn.allow_tf32 = True
+        torch.backends.cudnn.benchmark = False
 
 CFG = OmegaConf.load(a.config)
 G = CFG.generation
@@ -123,8 +124,8 @@ if UNCOND:
         torch.manual_seed(seed)
         for s in range(0, n, bs):
             B = min(bs, n - s)
-            l0 = torch.multinomial(L0_P.cpu(), B * L0, replacement=True).view(B, L0).cuda() if L0_P is not None else None
-            hyps += run(torch.full((B, 1), EOS, device="cuda"), l0)
+            l0 = torch.multinomial(L0_P.cpu(), B * L0, replacement=True).view(B, L0).to(runtime.device) if L0_P is not None else None
+            hyps += run(torch.full((B, 1), EOS, device=runtime.device), l0)
             sample_seed += [seed] * B
         print(f"  shard{a.shard} seed {seed}: {n} samples", flush=True)
     idxs = list(range(len(hyps)))
@@ -133,7 +134,7 @@ if UNCOND:
 else:
     for s in range(0, len(idxs), bs):
         batch = idxs[s:s + bs]
-        hyps += run(torch.tensor([prefix(items[i]) for i in batch], device="cuda"))
+        hyps += run(torch.tensor([prefix(items[i]) for i in batch], device=runtime.device))
         if a.shard == 0 and (s // bs) % 10 == 0:
             print(f"  shard0 {s}/{len(idxs)}", flush=True)
     out = {"idxs": idxs, "hyps": hyps, "refs": [r if isinstance(r, str) else dec(r) for r in (refs[i] for i in idxs)]}
@@ -142,8 +143,8 @@ out["generation"] = {"soft_decisions": soft_decisions, "soft_temperature": soft_
                      "cfg_scale": cfg, "use_kv_cache": a.kv_cache,
                      "compile": a.compile, "resize_matmul": a.resize_matmul,
                      "cuda_graphs": a.cuda_graphs, "precision": a.precision,
-                     "graph_captures": len(generate_tokens.graphs) if a.cuda_graphs else 0,
-                     "graph_replays": generate_tokens.replay_count if a.cuda_graphs else 0}
+                     "graph_captures": len(generate_tokens.graphs) if hasattr(generate_tokens, "graphs") else 0,
+                     "graph_replays": generate_tokens.replay_count if hasattr(generate_tokens, "replay_count") else 0}
 os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
 pickle.dump(out, open(a.out, "wb"))
 print(f"shard {a.shard}: {len(hyps)} -> {a.out}")
