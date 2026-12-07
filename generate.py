@@ -40,8 +40,6 @@ def main():
     try:
         config, model_config = load_generation_config(args.config, args)
         inputs = load_inputs(config, model_config)
-        if not torch.cuda.is_available():
-            raise ValueError('Generation requires a CUDA GPU')
         if args.out and args.out.exists():
             raise ValueError(f'Output already exists: {args.out}')
     except (ValueError, FileNotFoundError) as error:
