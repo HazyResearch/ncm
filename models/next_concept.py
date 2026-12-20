@@ -314,31 +314,49 @@ class NextConceptTransformer(Transformer):
         print("NCP Transformer, Total parameter count: %.2fM" % (total_params/1e6,))
         print("NCP Transformer, Non embedding parameter count: %.2fM" % (non_embd_params/1e6,))
         
-    def _get_flex_block_mask(self, device):
+    def _get_flex_block_mask(self, device, prefix_pad_mask=None):
         key = str(device)
-        if key not in self._flex_block_masks:
-            from torch.nn.attention.flex_attention import create_block_mask
-            P = self.prefix_len
-            S = P + (self.L - self.levels[0])
-            lvl = self.flex_lvl_full.to(device)
-            block_causal = getattr(self.config, 'attn_pattern', 'block_diagonal') == 'block_causal'
+        if prefix_pad_mask is None and key in self._flex_block_masks:
+            return self._flex_block_masks[key]
+        from torch.nn.attention.flex_attention import create_block_mask
+        P = self.prefix_len
+        # Prefix + target length; target includes level 0 when query_level0=True.
+        S = self.flex_lvl_full.numel()
+        lvl = self.flex_lvl_full.to(device)
+        block_causal = getattr(self.config, 'attn_pattern', 'block_diagonal') == 'block_causal'
+        l0_ar = self.l0_ar
+        block_size = int(getattr(self.config, 'flex_block_size', 128))
+
+        def structural_mask(q_idx, kv_idx):
+            qc = torch.clamp(q_idx, max=S - 1)
+            kc = torch.clamp(kv_idx, max=S - 1)
+            q_pref = q_idx < P
+            kv_pref = kv_idx < P
+            if block_causal:
+                same = (lvl[kc] <= lvl[qc]) & (lvl[kc] >= 0)
+            else:
+                same = (lvl[qc] == lvl[kc]) & (lvl[kc] >= 0)
+            if l0_ar:
+                same = same & ~((lvl[qc] == 0) & (lvl[kc] == 0) & (kv_idx > q_idx))
+            return torch.where(q_pref, kv_pref, kv_pref | same)
+
+        if prefix_pad_mask is not None:
+            pad = prefix_pad_mask.to(device=device, dtype=torch.bool)
 
             def mask_mod(b, h, q_idx, kv_idx):
-                qc = torch.clamp(q_idx, max=S - 1)
-                kc = torch.clamp(kv_idx, max=S - 1)
-                q_pref = q_idx < P
-                kv_pref = kv_idx < P
-                if block_causal:
-                    same = (lvl[kc] <= lvl[qc]) & (lvl[kc] >= 0)
-                else:
-                    same = (lvl[qc] == lvl[kc]) & (lvl[kc] >= 0)
-                return torch.where(q_pref, kv_pref, kv_pref | same)
+                kv_valid = (kv_idx >= P) | ~pad[b, torch.clamp(kv_idx, max=P - 1)]
+                return kv_valid & structural_mask(q_idx, kv_idx)
 
-            block_size = int(getattr(self.config, 'flex_block_size', 128))
-            self._flex_block_masks[key] = create_block_mask(
-                mask_mod, B=None, H=None, Q_LEN=S, KV_LEN=S, device=device,
+            return create_block_mask(
+                mask_mod, B=pad.shape[0], H=None, Q_LEN=S, KV_LEN=S, device=device,
                 BLOCK_SIZE=block_size,
             )
+
+        self._flex_block_masks[key] = create_block_mask(
+            lambda b, h, q_idx, kv_idx: structural_mask(q_idx, kv_idx),
+            B=None, H=None, Q_LEN=S, KV_LEN=S, device=device,
+            BLOCK_SIZE=block_size,
+        )
         return self._flex_block_masks[key]
 
     def _apply_post_upsample_convs_multi(self, x_target):
@@ -449,7 +467,7 @@ class NextConceptTransformer(Transformer):
 
         rope = (self.rope_cos, self.rope_sin) if self.use_rope else None
         if self.use_flex_attention:
-            block_mask = self._get_flex_block_mask(x.device)
+            block_mask = self._get_flex_block_mask(x.device, prefix_pad_mask)
             for block in self.transformer.blocks:
                 x = block(x, rope_cos_sin=rope, block_mask=block_mask)
         else:
@@ -609,7 +627,7 @@ class NextConceptTransformer(Transformer):
         if self.config.use_level_encoding:
             level_pos_embed = self.transformer.wle(self.lvl_1L)
         else:
-            level_pos_embed = torch.zeros(1, self.L - self.levels[0], self.config.n_embd, device=dev)
+            level_pos_embed = torch.zeros(1, self.lvl_1L.shape[1], self.config.n_embd, device=dev)
 
         if not self.use_rope:
             level_pos_embed = level_pos_embed + self.wpe(self.wp_1L)
